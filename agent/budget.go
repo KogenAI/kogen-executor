@@ -57,3 +57,82 @@ func NameBudgetExpiry(err error, budget time.Duration) error {
 	}
 	return err
 }
+
+// responseObservations are the attempt-record fields a classified failure carries, copied as
+// recorded (an absent value stays null). Bytes are never reported as a parsed delta or as token
+// usage: ttft_ms stays null when the record has no first parsed delta.
+var responseObservations = []string{
+	"headers_ms", "first_byte_ms", "last_byte_ms", "last_progress_ms", "ttft_ms", "stream_bytes", "end_reason",
+}
+
+// ClassifyResponseFailure names the cause of a native Build/Review response failure from the
+// error a round returned and the attempt records the round emitted (the record field of the
+// session's request.attempt events, in order; the last describes the attempt that ended the
+// call). NameBudgetExpiry is applied first. It returns err unchanged unless err is a
+// provider/unavailable *sys.Error at BuildReviewBudget that fits a cause: the absolute budget
+// expiry (response_budget_expired, which wins whenever the final error is the budget expiry),
+// the loop's first-byte or stream-idle limit (stream_idle_expired, last end_reason idle) or a
+// transport failure (transport_failure, last end_reason transport). The classified error is a
+// copy keeping Class, Reason, Exit and Lines and every existing ProviderFailure entry, adding
+// response_cause and the sanitized observations of the last attempt. Only the budget expiry's
+// message gains an absolute-response-deadline suffix; idle and transport messages are unchanged.
+func ClassifyResponseFailure(err error, budget time.Duration, attempts []map[string]any) error {
+	named := NameBudgetExpiry(err, budget)
+	e, ok := named.(*sys.Error)
+	if !ok || budget != BuildReviewBudget || e.Class != "provider" || e.Reason != "unavailable" {
+		return err
+	}
+	var last map[string]any
+	if n := len(attempts); n > 0 {
+		last = attempts[n-1]
+	}
+	cause := ""
+	switch {
+	case strings.HasSuffix(e.Detail, " response wait exceeded "+describeBudget(budget)):
+		cause = "response_budget_expired"
+	case last["end_reason"] == "idle":
+		cause = "stream_idle_expired"
+	case last["end_reason"] == "transport":
+		cause = "transport_failure"
+	default:
+		return err
+	}
+	c := *e
+	c.ProviderFailure = make(map[string]any, len(e.ProviderFailure)+len(responseObservations)+1)
+	for k, v := range e.ProviderFailure {
+		c.ProviderFailure[k] = v
+	}
+	c.ProviderFailure["response_cause"] = cause
+	for _, k := range responseObservations {
+		c.ProviderFailure[k] = last[k]
+	}
+	if cause == "response_budget_expired" {
+		c.Detail += budgetDeadlineSuffix(last)
+	}
+	return &c
+}
+
+// budgetDeadlineSuffix names the absolute response deadline in a budget expiry's message:
+// still receiving stream bytes when the last attempt ended on the budget with positive
+// stream_bytes, no stream bytes received when it ended on the budget with none, and the plain
+// deadline otherwise.
+func budgetDeadlineSuffix(last map[string]any) string {
+	if last["end_reason"] == "budget" {
+		if positiveStreamBytes(last["stream_bytes"]) {
+			return " (absolute response deadline reached while still receiving stream bytes)"
+		}
+		return " (absolute response deadline reached with no stream bytes received)"
+	}
+	return " (absolute response deadline reached)"
+}
+
+// positiveStreamBytes reports a recorded stream_bytes count above zero.
+func positiveStreamBytes(v any) bool {
+	switch n := v.(type) {
+	case int64:
+		return n > 0
+	case int:
+		return n > 0
+	}
+	return false
+}
