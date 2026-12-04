@@ -1,0 +1,10 @@
+{
+  "None": false,
+  "Path": ".kogen/models/quint-spec-replay-executor/model.qnt",
+  "Invariants": [
+    "lifecycle"
+  ],
+  "Seed": "1",
+  "Samples": "100",
+  "Steps": "5"
+}

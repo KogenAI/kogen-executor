@@ -561,6 +561,7 @@ func (d *driver) Feedback(t *testing.T) []string {
 }
 
 func TestConformance(t *testing.T) {
+	t.Run("session_quint_replay", runQuintSessionReplay)
 	conformance.Run(t, &driver{})
 }
 
